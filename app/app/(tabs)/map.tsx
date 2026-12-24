@@ -1,10 +1,10 @@
 import { View, Text, Pressable, ScrollView, Platform, AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { MapPin, RefreshCw, Navigation } from 'lucide-react-native';
-import { getLocations, getLocationHistory, getMembers, requestLocations, type MemberLocation, type Member } from '../../lib/api';
+import { answerLocationRequest, askForLocation, getLocations, getLocationHistory, getLocationShares, getMembers, requestLocations, type MemberLocation, type Member } from '../../lib/api';
 import { useAuth } from '../../providers/AuthProvider';
 import { FamilyMap } from '../../components/FamilyMap';
 import { useTabBarPadding } from '../../hooks/useTabBarPadding';
@@ -46,11 +46,13 @@ export default function MapScreen() {
   const clockOffsetRef = useRef(0); // server clock minus this device's
 
   const isParent = member?.role === 'parent';
+  // Children see themselves and whoever said yes to them; the server enforces it
+  const canView = isParent || member?.role === 'child';
 
   const { data: locations = [] } = useQuery({
     queryKey: ['locations'],
     queryFn: getLocations,
-    enabled: isParent,
+    enabled: canView,
     refetchInterval: watchingSince !== null && !paused ? 5_000 : false,
   });
   const { data: history } = useQuery({
@@ -62,8 +64,26 @@ export default function MapScreen() {
   const { data: members = [] } = useQuery({
     queryKey: ['members'],
     queryFn: getMembers,
-    enabled: isParent,
+    enabled: canView,
   });
+
+  const { data: shares } = useQuery({
+    queryKey: ['locationShares'],
+    queryFn: getLocationShares,
+    enabled: canView,
+    refetchInterval: watchingSince !== null ? 10_000 : false,
+  });
+  const [askingId, setAskingId] = useState<number | null>(null); // child: whom to ask
+  const askMut = useMutation({
+    mutationFn: askForLocation,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['locationShares'] }),
+  });
+  const stopMut = useMutation({
+    mutationFn: (id: number) => answerLocationRequest(id, false),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['locationShares'] }),
+  });
+  const shareStatus = (id: number) => shares?.outgoing.find(o => o.member_id === id)?.status;
+  const approvedKey = (shares?.outgoing ?? []).filter(o => o.status === 'approved').map(o => o.member_id).sort().join();
 
   // Wake everyone's phone for a fresh position
   const check = useCallback(async () => {
@@ -85,14 +105,14 @@ export default function MapScreen() {
 
   // Watching = this screen is showing and the app (or browser tab) is in front
   useFocusEffect(useCallback(() => {
-    if (!isParent) return;
+    if (!canView) return;
     if (AppState.currentState === 'active') resume();
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') resume();
       else setWatchingSince(null);
     });
     return () => { sub.remove(); setWatchingSince(null); };
-  }, [isParent, resume]));
+  }, [canView, resume]));
 
   // While watching: ping every phone now and every 30 seconds
   useEffect(() => {
@@ -103,7 +123,7 @@ export default function MapScreen() {
       else check();
     }, PING_EVERY_MS);
     return () => clearInterval(ping);
-  }, [watchingSince, paused, check]);
+  }, [watchingSince, paused, check, approvedKey]); // someone said yes: ask their phone right away
 
   // Keep the ages on screen counting
   useEffect(() => {
@@ -120,13 +140,13 @@ export default function MapScreen() {
     return waiting ? `${age} · checking…` : `${age} · not answering`;
   };
 
-  if (!isParent) {
+  if (!canView) {
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }} edges={['top']}>
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
           <MapPin size={32} color={C.muted} />
           <Text style={{ color: C.muted, fontSize: 14, marginTop: 12, textAlign: 'center' }}>
-            Family location is visible to parents only.
+            The family map isn't available on this device.
           </Text>
         </View>
       </SafeAreaView>
@@ -169,11 +189,11 @@ export default function MapScreen() {
             </Text>
           </View>
         ) : (
-          <FamilyMap locations={locations} members={members} fill focusMemberId={focusedId} history={focusedId !== null ? history : undefined} />
+          <FamilyMap locations={locations} members={members} fill focusMemberId={focusedId} history={isParent && focusedId !== null ? history : undefined} />
         )}
       </View>
 
-      {focusedId !== null && (
+      {isParent && focusedId !== null && (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingBottom: 10 }}>
           <Text style={{ color: C.muted, fontSize: 12 }}>History</Text>
           {HISTORY_RANGES.map(r => (
@@ -187,6 +207,42 @@ export default function MapScreen() {
           ))}
         </View>
       )}
+
+      {(shares?.incoming ?? []).filter(i => i.status === 'approved').map(i => (
+        <View key={i.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingBottom: 10 }}>
+          <Text style={{ flex: 1, color: C.muted, fontSize: 12 }}>
+            {i.name} can see you until {new Date(i.expires_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+          </Text>
+          <Pressable onPress={() => stopMut.mutate(i.id)} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: C.surface3 }}>
+            <Text style={{ color: C.text, fontSize: 12 }}>Stop sharing</Text>
+          </Pressable>
+        </View>
+      ))}
+
+      {askingId !== null && !locations.some((l: MemberLocation) => l.member_id === askingId) && (() => {
+        const name = members.find((m: Member) => m.id === askingId)?.name ?? '';
+        const status = shareStatus(askingId);
+        const text = askMut.isError ? (askMut.error as Error).message
+          : status === 'denied' ? `${name} said no. You can ask again in a few minutes.`
+          : status === 'approved' ? `${name} said yes. Finding them…`
+          : askMut.isSuccess && !askMut.data.delivered ? `${name}'s phone can't get alerts yet. They'll see your request when they open ChoreQuest.`
+          : status === 'pending' ? `Waiting for ${name} to answer…`
+          : `Ask ${name} to share their location with you?`;
+        return (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingBottom: 10 }}>
+            <Text style={{ flex: 1, color: C.text, fontSize: 13 }}>{text}</Text>
+            {status !== 'denied' && status !== 'approved' && (
+              <Pressable
+                onPress={() => askMut.mutate(askingId)}
+                disabled={askMut.isPending}
+                style={{ paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8, backgroundColor: C.primary, opacity: askMut.isPending ? 0.5 : 1 }}
+              >
+                <Text style={{ color: '#fff', fontSize: 13, fontWeight: '600' }}>{status === 'pending' ? 'Ask again' : 'Ask'}</Text>
+              </Pressable>
+            )}
+          </View>
+        );
+      })()}
 
       {/* Member chip list */}
       <ScrollView
@@ -203,6 +259,11 @@ export default function MapScreen() {
             <Pressable
               key={m.id}
               onPress={() => {
+                if (!isParent && !loc && m.id !== member?.id) {
+                  askMut.reset();
+                  setAskingId(askingId === m.id ? null : m.id);
+                  return;
+                }
                 if (isFocused) { setFocusedId(null); return; }
                 if (loc) setFocusedId(m.id);
                 resume(); // pings right away
@@ -228,7 +289,9 @@ export default function MapScreen() {
               <View>
                 <Text style={{ color: isFocused ? '#fff' : C.text, fontSize: 13, fontWeight: '500' }}>{m.name}</Text>
                 <Text style={{ color: isFocused ? 'rgba(255,255,255,0.7)' : C.dim, fontSize: 10 }}>
-                  {loc ? statusOf(loc) : 'not sharing'}
+                  {loc ? statusOf(loc)
+                    : isParent || m.id === member?.id ? 'not sharing'
+                    : { pending: 'asked…', approved: 'said yes', denied: 'said no', none: 'tap to ask' }[shareStatus(m.id) ?? 'none']}
                 </Text>
               </View>
             </Pressable>

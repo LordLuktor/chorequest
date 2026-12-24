@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Platform, AppState, Alert, DeviceEventEmitter } from 'react-native';
 import * as Location from 'expo-location';
-import { checkIn, registerDevice, startSosTracking, stopSosTracking } from '../lib/location-task';
+import { answerFromNotification, checkIn, registerDevice, startSosTracking, stopSosTracking } from '../lib/location-task';
 
 /** Emitted right after this phone raises an SOS. */
 export const SOS_RAISED_EVENT = 'chorequest:sos-raised';
@@ -47,6 +47,10 @@ export function useLocationTracking(isAuthenticated: boolean) {
       try {
         // Independent of permission: the wake-up also keeps the login alive
         registerDevice().catch((err) => console.warn('Could not register for wake-ups:', err));
+        // For "wants to see your location" alerts; Android only shows this question once or twice
+        const Notifications = require('expo-notifications');
+        const notif = await Notifications.getPermissionsAsync();
+        if (!notif.granted && notif.canAskAgain) await Notifications.requestPermissionsAsync();
         if (!(await ensurePermission())) return;
         const sos = await checkIn();
         if (sos === true) await startSosTracking();
@@ -64,6 +68,7 @@ export function useLocationTracking(isAuthenticated: boolean) {
     const sosRaised = DeviceEventEmitter.addListener(SOS_RAISED_EVENT, () => {
       startSosTracking().catch((err) => console.warn('Could not start SOS tracking:', err));
     });
-    return () => { appState.remove(); sosRaised.remove(); };
+    const answered = require('expo-notifications').addNotificationResponseReceivedListener(answerFromNotification);
+    return () => { answered.remove(); appState.remove(); sosRaised.remove(); };
   }, [isAuthenticated]);
 }

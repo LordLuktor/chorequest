@@ -121,6 +121,22 @@ export async function unregisterDevice(): Promise<void> {
   registeredToken = null;
 }
 
+const ALLOW = 'location-allow';
+const DENY = 'location-deny';
+
+/** Handles a tap on Yes or No. Safe to run twice: the server only accepts the first answer. */
+export async function answerFromNotification(response: any): Promise<void> {
+  const { actionIdentifier, notification } = response;
+  if (actionIdentifier !== ALLOW && actionIdentifier !== DENY) return;
+  const shareId = notification?.request?.content?.data?.shareId;
+  if (!Number.isSafeInteger(shareId)) return;
+  const res = await authedFetch(`/locations/shares/${shareId}`, 'PUT', { allow: actionIdentifier === ALLOW }).catch(() => null);
+  // Leave the notification up if the answer didn't get through, so it can be tapped again
+  if (res && (res.ok || res.status === 409)) {
+    await require('expo-notifications').dismissNotificationAsync(notification.request.identifier).catch(() => {});
+  }
+}
+
 if (Platform.OS === 'android') {
   TaskManager.defineTask(SOS_LOCATION_TASK, async ({ data, error }: any) => {
     if (error || !data?.locations?.length) return;
@@ -129,10 +145,37 @@ if (Platform.OS === 'android') {
   });
 
   TaskManager.defineTask(WAKE_TASK, async ({ data }: any) => {
+    if (data?.actionIdentifier) return answerFromNotification(data); // Yes / No, app closed
+    if (data?.data?.type !== 'locate') return;
     // Someone has the map open: they may be trying to find this person
     const precise = data?.data?.precise === '1';
     if (await checkIn(precise) === false) await stopSosTracking();
   });
-  require('expo-notifications').registerTaskAsync(WAKE_TASK)
-    .catch((err: unknown) => console.warn('Could not register for location wake-ups:', err));
+
+  const Notifications = require('expo-notifications');
+  const setup = async () => {
+    await Notifications.registerTaskAsync(WAKE_TASK);
+    // Sound, vibration and pop-up are fixed by Android when the channel is first created
+    await Notifications.setNotificationChannelAsync('location-requests', {
+      name: 'Location requests',
+      importance: Notifications.AndroidImportance.MAX,
+      sound: 'default',
+      enableVibrate: true,
+      vibrationPattern: [0, 400, 200, 400, 200, 400],
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    });
+    await Notifications.setNotificationCategoryAsync('location-request', [
+      { identifier: ALLOW, buttonTitle: 'Yes', options: { opensAppToForeground: false } },
+      { identifier: DENY, buttonTitle: 'No', options: { opensAppToForeground: false } },
+    ]);
+  };
+  setup().catch((err: unknown) => console.warn('Could not set up location notifications:', err));
+
+  // Same alert while the app is open; silent wake-ups have no title and stay silent
+  Notifications.setNotificationHandler({
+    handleNotification: async (n: any) => {
+      const show = !!n.request.content.title;
+      return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
+    },
+  });
 }

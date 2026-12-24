@@ -22,7 +22,6 @@ export default function TabsLayout() {
   const isPointsEconomy = allowanceSettings?.reward_mode === 'points_economy';
   const isEasyMode = member?.easyMode && member?.role !== 'parent';
   const isSimplified = isDisplay || isEasyMode;
-  const isParent = member?.role === 'parent';
 
   return (
     <Tabs
@@ -111,7 +110,7 @@ export default function TabsLayout() {
         options={{
           title: 'Map',
           tabBarIcon: ({ color, size }) => <MapPin size={size - 2} color={color} />,
-          href: (isSimplified || !isParent) ? null : '/map',
+          href: isDisplay ? null : '/map', // children see the parents; also in easy mode,
         }}
       />
       <Tabs.Screen

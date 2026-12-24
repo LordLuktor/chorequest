@@ -251,6 +251,19 @@ export const getLocations = () => request<MemberLocation[]>('/locations');
 export const requestLocations = (memberId?: number) =>
   request<{ memberIds: number[]; now: number }>('/locations/request', { method: 'POST', body: JSON.stringify({ memberId }) });
 
+export interface LocationShares {
+  outgoing: Array<{ member_id: number; status: 'pending' | 'approved' | 'denied'; expires_at: string }>;
+  incoming: Array<{ id: number; name: string; status: 'pending' | 'approved'; expires_at: string }>;
+}
+
+export const getLocationShares = () => request<LocationShares>('/locations/shares');
+
+export const askForLocation = (memberId: number) =>
+  request<{ status: string; delivered: boolean }>('/locations/shares', { method: 'POST', body: JSON.stringify({ memberId }) });
+
+export const answerLocationRequest = (id: number, allow: boolean) =>
+  request(`/locations/shares/${id}`, { method: 'PUT', body: JSON.stringify({ allow }) });
+
 export interface LocationPoint {
   latitude: number;
   longitude: number;

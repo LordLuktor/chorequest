@@ -78,6 +78,11 @@ export function useWebSocket() {
       queryClient.invalidateQueries({ queryKey: ['locations'] });
     });
 
+    socket.on('shares:updated', () => {
+      queryClient.invalidateQueries({ queryKey: ['locationShares'] });
+      queryClient.invalidateQueries({ queryKey: ['locations'] });
+    });
+
     socket.on('shopping:updated', () => {
       queryClient.invalidateQueries({ queryKey: ['shopping'] });
     });

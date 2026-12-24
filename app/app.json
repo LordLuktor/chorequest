@@ -7,15 +7,9 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "scheme": "chorequest",
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#0f0e1a"
-    },
     "android": {
       "package": "com.chorequest.app",
       "googleServicesFile": "./google-services.json",
-      "navigationBarColor": "#1a1830",
       "backgroundColor": "#0f0e1a",
       "adaptiveIcon": {
         "backgroundColor": "#0f0e1a",
@@ -45,6 +39,15 @@
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#0f0e1a",
+          "imageWidth": 200
+        }
+      ],
       "expo-secure-store",
       [
         "expo-location",

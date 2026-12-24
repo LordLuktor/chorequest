@@ -44,19 +44,22 @@ async function getAccessToken(): Promise<string> {
   return cached.token;
 }
 
-interface WakeOptions {
-  precise: boolean; // use GPS rather than the battery-saving position
+interface PushMessage {
+  data: Record<string, string>;
   android: { ttl: string; collapse_key?: string };
 }
 
-async function sendWake(row: { id: number; token: string }, { precise, android }: WakeOptions): Promise<boolean> {
+// precise: use GPS rather than the battery-saving position
+const locate = (precise: boolean) => ({ type: 'locate', precise: precise ? '1' : '0' });
+
+async function sendWake(row: { id: number; token: string }, { data, android }: PushMessage): Promise<boolean> {
   const res = await fetch(`${FCM_BASE}/v1/projects/${encodeURIComponent(PROJECT_ID)}/messages:send`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${await getAccessToken()}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       message: {
         token: row.token,
-        data: { type: 'locate', precise: precise ? '1' : '0' },
+        data,
         android: { priority: 'high', ...android },
       },
     }),
@@ -73,11 +76,11 @@ async function sendWake(row: { id: number; token: string }, { precise, android }
   return false;
 }
 
-async function wakeRows(rows: Array<{ id: number; member_id: number; token: string }>, options: WakeOptions): Promise<number[]> {
+async function wakeRows(rows: Array<{ id: number; member_id: number; token: string }>, message: PushMessage): Promise<number[]> {
   const woken = new Set<number>();
   await Promise.all(rows.map(async (row) => {
     try {
-      if (await sendWake(row, options)) woken.add(row.member_id);
+      if (await sendWake(row, message)) woken.add(row.member_id);
     } catch (err) {
       console.error(`Wake-up for device ${row.id} failed:`, (err as Error).message);
     }
@@ -90,7 +93,7 @@ export async function wakeAllPhones(): Promise<void> {
   if (!enabled) return;
   const rows = await db('device_push_tokens').select('id', 'member_id', 'token');
   // A phone that was off gets one wake-up when it's back, not a pile of them
-  const woken = await wakeRows(rows, { precise: false, android: { ttl: '3000s', collapse_key: 'locate' } });
+  const woken = await wakeRows(rows, { data: locate(false), android: { ttl: '3000s', collapse_key: 'locate' } });
   console.log(`Hourly location check: woke ${woken.length} member(s), ${rows.length} device(s).`);
 }
 
@@ -98,12 +101,13 @@ export async function wakeAllPhones(): Promise<void> {
 const COOLDOWN_MS = 20_000;
 const lastRequested = new Map<number, number>();
 
-/** On demand: one member, or everyone in the household. Returns the members being checked. */
-export async function wakeMembers(householdId: string, memberId?: number): Promise<number[]> {
-  if (!enabled) return [];
-  const query = db('device_push_tokens').where({ household_id: householdId }).select('id', 'member_id', 'token');
-  if (memberId !== undefined) query.where({ member_id: memberId });
-  const rows = await query;
+/** On demand. The caller decides who may be asked. Returns the members being checked. */
+export async function wakeMembers(householdId: string, memberIds: number[]): Promise<number[]> {
+  if (!enabled || memberIds.length === 0) return [];
+  const rows = await db('device_push_tokens')
+    .where({ household_id: householdId })
+    .whereIn('member_id', memberIds)
+    .select('id', 'member_id', 'token');
   const now = Date.now();
   const recent = (id: number) => now - (lastRequested.get(id) ?? 0) < COOLDOWN_MS;
   const pending = [...new Set(rows.map((r: any) => r.member_id as number).filter(recent))];
@@ -111,9 +115,32 @@ export async function wakeMembers(householdId: string, memberId?: number): Promi
   due.forEach((r: any) => lastRequested.set(r.member_id, now));
   // No collapse key: Firebase only lets those through every 3 minutes once a phone has had
   // 20 of them, and an open map asks every 30 seconds. Too old to be useful after 30 s.
-  const woken = await wakeRows(due, { precise: true, android: { ttl: '30s' } });
+  const woken = await wakeRows(due, { data: locate(true), android: { ttl: '30s' } });
   due.forEach((r: any) => { if (!woken.includes(r.member_id)) lastRequested.delete(r.member_id); });
   return [...pending, ...woken];
+}
+
+/**
+ * A visible notification with sound and vibration (set by the app's channel of that name).
+ * Returns whether it reached Firebase for at least one of the member's phones.
+ */
+export async function alertMember(
+  householdId: string,
+  memberId: number,
+  alert: { title: string; message: string; tag: string; shareId?: number },
+): Promise<boolean> {
+  if (!enabled) return false;
+  const rows = await db('device_push_tokens')
+    .where({ household_id: householdId, member_id: memberId })
+    .select('id', 'member_id', 'token');
+  const data: Record<string, string> = {
+    title: alert.title, message: alert.message, tag: alert.tag, channelId: 'location-requests',
+  };
+  if (alert.shareId !== undefined) {
+    data.categoryId = 'location-request'; // adds the Yes / No buttons
+    data.body = JSON.stringify({ shareId: alert.shareId });
+  }
+  return (await wakeRows(rows, { data, android: { ttl: '900s' } })).length > 0;
 }
 
 export async function deleteOldLocationHistory(): Promise<void> {

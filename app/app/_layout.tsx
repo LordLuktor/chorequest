@@ -9,6 +9,7 @@ import { ThemeProvider, useTheme } from '../providers/ThemeProvider';
 import { useWebSocket } from '../hooks/useWebSocket';
 import { useLocationTracking } from '../hooks/useLocationTracking';
 import { UpdateBanner } from '../components/UpdateBanner';
+import { LocationRequestPrompt } from '../components/LocationRequestPrompt';
 import { syncWidgetIdentity, clearWidgetIdentity, refreshChoreWidget } from '../lib/widget-bridge';
 import * as Updates from 'expo-updates';
 
@@ -103,6 +104,7 @@ function AuthGate() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <UpdateBanner />
+      {isAuthenticated && member?.role !== 'display' && <LocationRequestPrompt />}
       <Slot />
     </View>
   );
