@@ -52,10 +52,10 @@ services:
       PORT: "4000"
       REDIS_HOST: redis
       REDIS_PORT: "6379"
-      SMTP_HOST: mail.supremecluster.com
+      SMTP_HOST: smtp.purelymail.com
       SMTP_PORT: "465"
-      SMTP_FROM: admin@steinmetz.ltd
-      SMTP_USER: admin@steinmetz.ltd
+      SMTP_FROM: "ChoreQuest <chorequest@steinmetz.ltd>"
+      SMTP_USER: chorequest@steinmetz.ltd
     secrets:
       - chorequest_db_password
       - chorequest_jwt_secret
@@ -153,3 +153,4 @@ secrets:
     external: true
   chorequest_smtp_password:
     external: true
+    name: chorequest_smtp_password_v2
