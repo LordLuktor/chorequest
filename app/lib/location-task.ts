@@ -9,7 +9,8 @@
  * No setTimeout/setInterval in this file: React Native freezes JS timers while the
  * app is in the background, so anything waiting on one would hang.
  */
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
+import { requireOptionalNativeModule } from 'expo';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import { getAccessToken, loadTokens, refreshAccessToken } from './api';
@@ -23,6 +24,16 @@ export const WAKE_TASK = 'location-wake-task';
 const SOS_INTERVAL_MS = 10 * 1000;
 const PRECISE_METERS = 25;
 const RECENT_FIX_MS = 15 * 1000; // an open map asks every 30 s
+
+// While someone watches the map, pings come every 30 s: keep the service up between them
+// so GPS stays warm, and let it end by itself soon after they stop.
+const WATCHED_MS = 45 * 1000;
+const SINGLE_CHECK_MS = 35 * 1000;
+
+// Our own module (modules/location-boost): without it Android hands a closed app old positions
+const LocationBoost = Platform.OS === 'android'
+  ? requireOptionalNativeModule<{ start(durationMs: number): Promise<boolean>; stop(): Promise<void> }>('LocationBoost')
+  : null;
 
 let sosStartedAt = 0;
 
@@ -149,7 +160,15 @@ if (Platform.OS === 'android') {
     if (data?.data?.type !== 'locate') return;
     // Someone has the map open: they may be trying to find this person
     const precise = data?.data?.precise === '1';
-    if (await checkIn(precise) === false) await stopSosTracking();
+    if (!getAccessToken()) await loadTokens();
+    if (!getAccessToken()) return; // signed out: don't even start the service
+    const boosted = AppState.currentState !== 'active'
+      && await LocationBoost?.start(precise ? WATCHED_MS : SINGLE_CHECK_MS).catch(() => false);
+    try {
+      if (await checkIn(precise) === false) await stopSosTracking();
+    } finally {
+      if (boosted && !precise) await LocationBoost?.stop().catch(() => {});
+    }
   });
 
   const Notifications = require('expo-notifications');
