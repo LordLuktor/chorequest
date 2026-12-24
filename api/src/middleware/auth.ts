@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { verifyToken, type JwtPayload } from '../services/auth';
+import { expiredTokenMember, verifyToken, type JwtPayload } from '../services/auth';
 
 // Extend Express Request to include auth info
 declare global {
@@ -29,6 +29,11 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     req.householdId = payload.hid;
     next();
   } catch {
+    // Normal once in a while (the phone then renews and retries). A phone that shows up
+    // here again and again without a successful report isn't renewing.
+    if (req.method === 'POST' && req.originalUrl.startsWith('/api/v1/locations')) {
+      console.log(`Location report with expired sign-in from member ${expiredTokenMember(token) ?? 'unknown'}`);
+    }
     res.status(401).json({ message: 'Invalid or expired token' });
   }
 }

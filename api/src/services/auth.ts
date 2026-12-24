@@ -444,6 +444,15 @@ export function verifyToken(token: string): JwtPayload {
   return jwt.verify(token, JWT_SECRET) as JwtPayload;
 }
 
+/** Member a genuine but expired token belonged to. For logging only, never for access. */
+export function expiredTokenMember(token: string): number | null {
+  try {
+    return (jwt.verify(token, JWT_SECRET, { ignoreExpiration: true }) as unknown as JwtPayload).mid ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Regenerate invite code for a household
  */
