@@ -973,17 +973,6 @@ export default function SettingsScreen() {
                     </View>
                   )}
                 </View>
-
-                {/* Geofences placeholder */}
-                <View style={{ padding: 16 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
-                    <MapPin size={16} color={C.muted} />
-                    <Text style={{ color: C.text, fontWeight: '500', fontSize: 14, marginLeft: 8 }}>Geofences</Text>
-                  </View>
-                  <Text style={{ color: C.dim, fontSize: 13 }}>
-                    Geofence management coming soon. Set up zones like home, school, or work and get notified when family members enter or leave.
-                  </Text>
-                </View>
               </View>
             </>
           )}

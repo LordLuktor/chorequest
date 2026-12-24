@@ -56,7 +56,10 @@ services:
       SMTP_PORT: "465"
       SMTP_FROM: "ChoreQuest <chorequest@steinmetz.ltd>"
       SMTP_USER: chorequest@steinmetz.ltd
+      FCM_PROJECT_ID: chorequest-5da41
+      FCM_CLIENT_EMAIL: chorequest-push@chorequest-5da41.iam.gserviceaccount.com
     secrets:
+      - chorequest_fcm_private_key
       - chorequest_db_password
       - chorequest_jwt_secret
       - chorequest_vapid_public
@@ -139,6 +142,8 @@ networks:
     external: true
 
 secrets:
+  chorequest_fcm_private_key:
+    external: true
   chorequest_db_password:
     external: true
   chorequest_jwt_secret:

@@ -1,121 +1,138 @@
 /**
- * Background location task.
+ * Background location work: answering the server's wake-ups, and live tracking
+ * during an SOS. Outside an SOS nothing here runs until the server asks.
  *
- * Imported from index.js so the task is defined whenever Android starts the JS
- * bundle, including headless starts where no screen (and so no route module)
- * is ever loaded. Defining it only inside a screen/hook would drop those fixes.
+ * Imported from index.js so the tasks are defined whenever Android starts the JS
+ * bundle, including headless starts where no screen (and so no route module) is
+ * ever loaded.
+ *
+ * No setTimeout/setInterval in this file: React Native freezes JS timers while the
+ * app is in the background, so anything waiting on one would hang.
  */
+import { Platform } from 'react-native';
+import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import { getAccessToken, loadTokens, refreshAccessToken } from './api';
 import { API_BASE } from './constants';
 
-// Defensive require: APKs built before @react-native-async-storage was added
-// (v1.0.0) can still load this bundle. Falls back to an in-memory map.
-let _storage: any = null;
-try {
-  _storage = require('@react-native-async-storage/async-storage').default;
-} catch {}
-const _memStore: Record<string, string> = {};
-export async function safeSet(key: string, value: string): Promise<void> {
-  if (_storage) {
-    try { await _storage.setItem(key, value); return; } catch {}
-  }
-  _memStore[key] = value;
-}
-export async function safeGet(key: string): Promise<string | null> {
-  if (_storage) {
-    try { return await _storage.getItem(key); } catch {}
-  }
-  return _memStore[key] ?? null;
-}
+// Name is kept from older versions so an upgraded phone finds and stops their
+// always-on tracking.
+export const SOS_LOCATION_TASK = 'background-location-task';
+export const WAKE_TASK = 'location-wake-task';
 
-export const BACKGROUND_LOCATION_TASK = 'background-location-task';
-export const KEY_LAST_SPEED = 'cq.tracking.lastSpeed';
-export const KEY_LAST_SPEED_AT = 'cq.tracking.lastSpeedAt';
+const SOS_INTERVAL_MS = 10 * 1000;
+const PRECISE_METERS = 25;
+const RECENT_FIX_MS = 15 * 1000; // an open map asks every 30 s
 
-// Hard floor between background posts, independent of the configured cadence.
-// Android can deliver a backlog of queued fixes as a burst of task invocations
-// after the app has been suspended; without this each one fires its own POST.
-const MIN_POST_INTERVAL_MS = 3 * 1000;
-let lastPostAt = 0;
+let sosStartedAt = 0;
 
-// The phone takes a fix every 5 minutes; that's how it notices it has moved. A fix is
-// reported if the phone moved since the last report, otherwise only every 20 minutes.
-// (Slowing the location service itself down while parked isn't an option: Android 12+
-// won't reliably let a backgrounded app restart it at the faster rate.)
-// One minute of slack because fixes don't land exactly on the interval.
-const STATIONARY_REPORT_MS = 19 * 60 * 1000;
-const MOVED_METERS = 100;
-const KEY_LAST_REPORT = 'cq.tracking.lastReport';
-export const KEY_MODE = 'cq.tracking.mode';
+type Fix = { coords: { latitude: number; longitude: number; accuracy: number | null }; timestamp: number };
 
-function metersBetween(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const rad = Math.PI / 180;
-  const a = Math.sin(((lat2 - lat1) * rad) / 2) ** 2
-    + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(((lng2 - lng1) * rad) / 2) ** 2;
-  return 2 * 6_371_000 * Math.asin(Math.min(1, Math.sqrt(a)));
-}
-
-async function isWorthReporting(latitude: number, longitude: number, accuracy: number | null | undefined, now: number): Promise<boolean> {
-  const mode = await safeGet(KEY_MODE);
-  if (mode === 'sos' || mode === 'sos_fast') return true; // never hold back during an SOS
-  try {
-    const last = JSON.parse((await safeGet(KEY_LAST_REPORT)) ?? 'null');
-    if (!last || now < last.at || now - last.at >= STATIONARY_REPORT_MS) return true;
-    // Ignore "movement" smaller than the error margin of the fix
-    return metersBetween(last.latitude, last.longitude, latitude, longitude) > Math.max(MOVED_METERS, accuracy ?? 0);
-  } catch {
-    return true;
-  }
-}
-
-async function send(token: string, body: string): Promise<number> {
-  const res = await fetch(`${API_BASE}/locations`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body,
+async function authedFetch(path: string, method: string, body: unknown): Promise<Response | null> {
+  // A headless start never runs AuthProvider, so load the saved session here.
+  if (!getAccessToken()) await loadTokens();
+  const token = getAccessToken();
+  if (!token) return null; // signed out
+  const send = (t: string) => fetch(`${API_BASE}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
+    body: JSON.stringify(body),
   });
-  return res.status;
+  const res = await send(token);
+  if (res.status !== 401) return res;
+  // Access tokens last 15 minutes, so this is the normal path in the background.
+  const fresh = await refreshAccessToken();
+  return fresh ? send(fresh) : null;
 }
 
-export async function postLocationSample(latitude: number, longitude: number, accuracy?: number | null): Promise<void> {
-  const now = Date.now();
-  if (now - lastPostAt < MIN_POST_INTERVAL_MS) return;
-  if (!(await isWorthReporting(latitude, longitude, accuracy, now))) return;
-  lastPostAt = now;
-
+/** Returns whether this member has an SOS running, or null if we couldn't find out. */
+async function report(fix: Fix): Promise<boolean | null> {
+  const sentAt = Date.now();
   try {
-    // A headless start never runs AuthProvider, so load the saved session here.
-    if (!getAccessToken()) await loadTokens();
-    const token = getAccessToken();
-    if (!token) return; // signed out
-
-    const body = JSON.stringify({ latitude, longitude, accuracy: accuracy ?? undefined });
-    let status = await send(token, body);
-    if (status === 401) {
-      // Access tokens last 15 minutes, so this is the normal path in the background.
-      const fresh = await refreshAccessToken();
-      if (!fresh) return;
-      status = await send(fresh, body);
-    }
-    // Only a report the server accepted counts; otherwise try again on the next fix.
-    if (status === 200) await safeSet(KEY_LAST_REPORT, JSON.stringify({ at: now, latitude, longitude }));
+    const { latitude, longitude, accuracy } = fix.coords;
+    const res = await authedFetch('/locations', 'POST', {
+      latitude, longitude, accuracy: accuracy ?? undefined, ageMs: Math.max(0, sentAt - fix.timestamp),
+    });
+    if (!res?.ok) return null;
+    const { sosActive } = await res.json();
+    if (typeof sosActive !== 'boolean') return null;
+    // A reply to something sent before the SOS button was pressed says nothing about it
+    return !sosActive && sosStartedAt >= sentAt ? null : sosActive;
   } catch {
-    // Offline — the next fix will try again
+    return null; // offline
   }
 }
 
-try {
-  TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }: any) => {
+/**
+ * Report where this phone is: first the last position Android already has (instant,
+ * and it renews the login even if no new position can be found), then a new one.
+ */
+export async function checkIn(precise = false): Promise<boolean | null> {
+  if (!getAccessToken()) await loadTokens();
+  if (!getAccessToken()) return null;
+
+  let sos: boolean | null = null;
+  const last = await Location.getLastKnownPositionAsync().catch(() => null);
+  if (last) sos = await report(last);
+  else await refreshAccessToken().catch(() => null);
+  const goodEnough = !precise || (last?.coords.accuracy ?? Infinity) <= PRECISE_METERS;
+  if (last && goodEnough && Date.now() - last.timestamp < RECENT_FIX_MS) return sos;
+
+  const fresh = await Location.getCurrentPositionAsync({
+    accuracy: precise ? Location.Accuracy.High : Location.Accuracy.Balanced,
+  }).catch(() => null);
+  return (fresh && await report(fresh)) ?? sos;
+}
+
+/** Live tracking. Android only allows starting this while the app is open. */
+export async function startSosTracking(): Promise<void> {
+  sosStartedAt = Date.now();
+  await Location.startLocationUpdatesAsync(SOS_LOCATION_TASK, {
+    accuracy: Location.Accuracy.High,
+    timeInterval: SOS_INTERVAL_MS,
+    distanceInterval: 0,
+    foregroundService: {
+      notificationTitle: 'ChoreQuest',
+      notificationBody: 'SOS active — sharing live location',
+      notificationColor: '#6366f1',
+    },
+  });
+}
+
+export async function stopSosTracking(): Promise<void> {
+  if (await Location.hasStartedLocationUpdatesAsync(SOS_LOCATION_TASK).catch(() => false)) {
+    await Location.stopLocationUpdatesAsync(SOS_LOCATION_TASK).catch(() => {});
+  }
+}
+
+let registeredToken: string | null = null;
+
+/** Tell the server how to wake this phone. */
+export async function registerDevice(): Promise<void> {
+  const { data } = await require('expo-notifications').getDevicePushTokenAsync();
+  const res = await authedFetch('/locations/device', 'POST', { token: data });
+  if (res?.ok) registeredToken = data;
+}
+
+/** Call while still signed in. */
+export async function unregisterDevice(): Promise<void> {
+  if (Platform.OS !== 'android' || !registeredToken) return;
+  await authedFetch('/locations/device', 'DELETE', { token: registeredToken });
+  registeredToken = null;
+}
+
+if (Platform.OS === 'android') {
+  TaskManager.defineTask(SOS_LOCATION_TASK, async ({ data, error }: any) => {
     if (error || !data?.locations?.length) return;
     // Batches are ordered oldest to newest; only the newest is worth reporting.
-    const { latitude, longitude, accuracy, speed } = data.locations[data.locations.length - 1].coords;
-    if (typeof speed === 'number' && speed >= 0) {
-      await safeSet(KEY_LAST_SPEED, String(speed));
-      await safeSet(KEY_LAST_SPEED_AT, String(Date.now()));
-    }
-    await postLocationSample(latitude, longitude, accuracy);
+    if (await report(data.locations[data.locations.length - 1]) === false) await stopSosTracking();
   });
-} catch {
-  // Task manager not available (web)
+
+  TaskManager.defineTask(WAKE_TASK, async ({ data }: any) => {
+    // Someone has the map open: they may be trying to find this person
+    const precise = data?.data?.precise === '1';
+    if (await checkIn(precise) === false) await stopSosTracking();
+  });
+  require('expo-notifications').registerTaskAsync(WAKE_TASK)
+    .catch((err: unknown) => console.warn('Could not register for location wake-ups:', err));
 }

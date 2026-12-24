@@ -8,7 +8,7 @@ export const safetyRouter = Router();
 safetyRouter.use(requireAuth);
 
 // ── Haversine helper ────────────────────────────────────────────
-function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+export function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const R = 6_371_000; // Earth radius in meters
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);

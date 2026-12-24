@@ -1,6 +1,7 @@
-import { View, Text, Pressable, ScrollView, RefreshControl, Alert, Platform, Linking, Modal } from 'react-native';
+import { View, Text, Pressable, ScrollView, RefreshControl, Alert, Platform, Linking, Modal, DeviceEventEmitter } from 'react-native';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { getTasks, getMembers, completeTask, skipTask, undoTask, triggerSOS, requestCheckin, getLocations, getEvents, getMenuSelections, getMenuItems, setMenuSelection, clearMenuSelection, getMenuItemRequests, resolveMenuItemRequest, type TaskInstance, type Member, type MemberLocation, type CalendarEventOccurrence, type MenuItem } from '../../lib/api';
+import { SOS_RAISED_EVENT } from '../../hooks/useLocationTracking';
 import { useAuth } from '../../providers/AuthProvider';
 import { format, addDays, isWeekend } from 'date-fns';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -120,6 +121,7 @@ export default function DashboardScreen() {
                 }
               }
               await triggerSOS({ latitude, longitude });
+              DeviceEventEmitter.emit(SOS_RAISED_EVENT); // start live tracking on this phone
               setSosSent(true);
               setTimeout(() => setSosSent(false), 3000);
             } catch (err: any) {

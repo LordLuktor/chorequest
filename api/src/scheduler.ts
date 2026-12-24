@@ -5,6 +5,7 @@ import { sendDailyReminders, sendOverdueReminders, sendEventReminders, isPushEna
 import { processDailyAllowance } from './services/allowance';
 import { processOverdueEscalation } from './services/overdue';
 import { runLunchAutoAssignment } from './routes/menu';
+import { wakeAllPhones, deleteOldLocationHistory } from './services/wake';
 import { acquireLock, releaseLock } from './redis';
 
 const GENERATE_DAYS_AHEAD = 30;
@@ -248,6 +249,22 @@ export function startScheduler(): void {
       await runLunchAutoAssignment();
       console.log('Instance generation complete.');
       await processOverdueEscalation();
+    } finally {
+      await releaseLock(lockKey);
+    }
+  });
+
+  // Hourly location check on every phone, moving or not. This is what sets the
+  // interval, so it can change here without anyone reinstalling the app.
+  cron.schedule('0 * * * *', async () => {
+    const lockKey = 'cron:location-check';
+    const acquired = await acquireLock(lockKey, 300);
+    if (!acquired) { console.log('Skipping location check — another instance holds the lock'); return; }
+    try {
+      await wakeAllPhones();
+      await deleteOldLocationHistory();
+    } catch (err) {
+      console.error('Hourly location check failed:', (err as Error).message);
     } finally {
       await releaseLock(lockKey);
     }

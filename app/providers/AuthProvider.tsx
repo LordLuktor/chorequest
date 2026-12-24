@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { loadTokens, saveTokens, clearTokens, authLogin, authSignup, authJoin, authPinLogin, authMe, authLogout, getAccessToken, type AuthResult } from '../lib/api';
+import { unregisterDevice } from '../lib/location-task';
 
 interface AuthUser {
   id: string;
@@ -108,6 +109,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [handleAuthResult]);
 
   const logout = useCallback(async () => {
+    await unregisterDevice().catch(() => {}); // stop wake-ups while the session still works
     try {
       const { getItem } = await import('../lib/storage');
       const rt = await getItem('refreshToken');

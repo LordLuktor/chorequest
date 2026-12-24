@@ -19,6 +19,7 @@
     "expo-constants": "55.0.10-canary-20260328-2049187",
     "expo-linking": "55.0.10-canary-20260328-2049187",
     "expo-location": "55.1.5-canary-20260328-2049187",
+    "expo-notifications": "55.0.15-canary-20260328-2049187",
     "expo-router": "55.0.9-canary-20260328-2049187",
     "expo-secure-store": "55.0.10-canary-20260328-2049187",
     "expo-status-bar": "55.0.5-canary-20260328-2049187",

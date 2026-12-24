@@ -245,10 +245,21 @@ export interface MemberLocation {
   updated_at: string;
 }
 
-export const reportLocation = (data: { latitude: number; longitude: number; accuracy?: number }) =>
-  request('/locations', { method: 'POST', body: JSON.stringify(data) });
-
 export const getLocations = () => request<MemberLocation[]>('/locations');
+
+// Ask one phone, or every phone, for a fresh position. Returns who is being checked.
+export const requestLocations = (memberId?: number) =>
+  request<{ memberIds: number[]; now: number }>('/locations/request', { method: 'POST', body: JSON.stringify({ memberId }) });
+
+export interface LocationPoint {
+  latitude: number;
+  longitude: number;
+  accuracy: number | null;
+  recorded_at: string;
+}
+
+export const getLocationHistory = (memberId: number, days: 1 | 7 | 30) =>
+  request<LocationPoint[]>(`/locations/history?memberId=${memberId}&days=${days}`);
 
 export const stopSharing = () => request('/locations', { method: 'DELETE' });
 

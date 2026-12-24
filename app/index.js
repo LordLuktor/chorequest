@@ -9,7 +9,7 @@
 // there, and iOS/web should never touch it.
 import 'expo-router/entry';
 import { Platform } from 'react-native';
-// Defines the background location task; must load even when no screen is mounted.
+// Defines the location wake-up and SOS tasks; must load even when no screen is mounted.
 import './lib/location-task';
 
 if (Platform.OS === 'android') {

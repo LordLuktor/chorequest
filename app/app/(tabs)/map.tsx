@@ -1,9 +1,10 @@
-import { View, Text, Pressable, ScrollView, Platform } from 'react-native';
+import { View, Text, Pressable, ScrollView, Platform, AppState } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { MapPin, RefreshCw, Navigation } from 'lucide-react-native';
-import { getLocations, getMembers, type MemberLocation, type Member } from '../../lib/api';
+import { getLocations, getLocationHistory, getMembers, requestLocations, type MemberLocation, type Member } from '../../lib/api';
 import { useAuth } from '../../providers/AuthProvider';
 import { FamilyMap } from '../../components/FamilyMap';
 import { useTabBarPadding } from '../../hooks/useTabBarPadding';
@@ -15,12 +16,17 @@ const C = {
   success: '#22c55e', danger: '#ef4444', warning: '#f59e0b',
 };
 
-const STALE_AFTER_MS = 25 * 60 * 1000; // parked phones report every 20 min
+const PING_EVERY_MS = 30 * 1000;           // while the map is open
+const LIVE_MS = 75 * 1000;                 // newer than this counts as live (allows one missed ping)
+const ANSWER_WITHIN_MS = 45 * 1000;        // then say the phone isn't answering
+const PAUSE_AFTER_MS = 60 * 60 * 1000;     // a forgotten open map shouldn't drain everyone's battery
 
-function relativeTime(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
+const HISTORY_RANGES = [{ days: 1, label: '24 hours' }, { days: 7, label: '7 days' }, { days: 30, label: '30 days' }] as const;
+
+function formatAge(diff: number): string {
+  if (diff < 5_000) return 'just now';
+  if (diff < 60_000) return `${Math.floor(diff / 1000)}s ago`;
   const min = Math.floor(diff / 60000);
-  if (min < 1) return 'just now';
   if (min < 60) return `${min}m ago`;
   const hr = Math.floor(min / 60);
   if (hr < 24) return `${hr}h ago`;
@@ -31,8 +37,13 @@ export default function MapScreen() {
   const tabBarPadding = useTabBarPadding();
   const { member } = useAuth();
   const queryClient = useQueryClient();
-  const [refreshing, setRefreshing] = useState(false);
   const [focusedId, setFocusedId] = useState<number | null>(null);
+  const [historyDays, setHistoryDays] = useState<1 | 7 | 30>(1);
+  const [checkFailed, setCheckFailed] = useState(false);
+  const [watchingSince, setWatchingSince] = useState<number | null>(null); // null = map not open
+  const [paused, setPaused] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const clockOffsetRef = useRef(0); // server clock minus this device's
 
   const isParent = member?.role === 'parent';
 
@@ -40,7 +51,13 @@ export default function MapScreen() {
     queryKey: ['locations'],
     queryFn: getLocations,
     enabled: isParent,
-    refetchInterval: 30_000,
+    refetchInterval: watchingSince !== null && !paused ? 5_000 : false,
+  });
+  const { data: history } = useQuery({
+    queryKey: ['locationHistory', focusedId, historyDays],
+    queryFn: () => getLocationHistory(focusedId!, historyDays),
+    enabled: isParent && focusedId !== null,
+    refetchInterval: watchingSince !== null && !paused ? 30_000 : false,
   });
   const { data: members = [] } = useQuery({
     queryKey: ['members'],
@@ -48,19 +65,60 @@ export default function MapScreen() {
     enabled: isParent,
   });
 
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await queryClient.invalidateQueries({ queryKey: ['locations'] });
-    setRefreshing(false);
+  // Wake everyone's phone for a fresh position
+  const check = useCallback(async () => {
+    try {
+      const { now: serverNow } = await requestLocations();
+      clockOffsetRef.current = serverNow - Date.now();
+      setCheckFailed(false);
+    } catch {
+      setCheckFailed(true);
+    }
+  }, []);
+
+  const resume = useCallback(() => {
+    setPaused(false);
+    setNow(Date.now());
+    setWatchingSince(Date.now());
+    queryClient.invalidateQueries({ queryKey: ['locations'] });
   }, [queryClient]);
 
-  const lastUpdate = useMemo(() => {
-    if (locations.length === 0) return null;
-    const latest = locations.reduce((acc: MemberLocation, l: MemberLocation) => (
-      new Date(l.updated_at).getTime() > new Date(acc.updated_at).getTime() ? l : acc
-    ));
-    return latest.updated_at;
-  }, [locations]);
+  // Watching = this screen is showing and the app (or browser tab) is in front
+  useFocusEffect(useCallback(() => {
+    if (!isParent) return;
+    if (AppState.currentState === 'active') resume();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') resume();
+      else setWatchingSince(null);
+    });
+    return () => { sub.remove(); setWatchingSince(null); };
+  }, [isParent, resume]));
+
+  // While watching: ping every phone now and every 30 seconds
+  useEffect(() => {
+    if (watchingSince === null || paused) return;
+    check();
+    const ping = setInterval(() => {
+      if (Date.now() - watchingSince >= PAUSE_AFTER_MS) setPaused(true);
+      else check();
+    }, PING_EVERY_MS);
+    return () => clearInterval(ping);
+  }, [watchingSince, paused, check]);
+
+  // Keep the ages on screen counting
+  useEffect(() => {
+    if (watchingSince === null) return;
+    const tick = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(tick);
+  }, [watchingSince]);
+
+  const ageOf = (loc: MemberLocation) => Math.max(0, now + clockOffsetRef.current - new Date(loc.updated_at).getTime());
+  const waiting = watchingSince !== null && now - watchingSince < ANSWER_WITHIN_MS;
+  const statusOf = (loc: MemberLocation): string => {
+    const age = formatAge(ageOf(loc));
+    if (paused || ageOf(loc) < LIVE_MS) return age;
+    return waiting ? `${age} · checking…` : `${age} · not answering`;
+  };
 
   if (!isParent) {
     return (
@@ -85,14 +143,15 @@ export default function MapScreen() {
           <Text style={{ fontSize: 18, fontWeight: '600', color: C.text }}>Family Map</Text>
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          {lastUpdate && (
-            <Text style={{ fontSize: 11, color: C.dim }}>Updated {relativeTime(lastUpdate)}</Text>
-          )}
+          <Text style={{ fontSize: 11, color: checkFailed || paused ? C.warning : C.success }}>
+            {checkFailed ? "Can't reach the server" : paused ? 'Paused · tap to resume' : 'Updating every 30s'}
+          </Text>
           <Pressable
-            onPress={onRefresh}
+            onPress={resume}
+            accessibilityLabel="Check everyone's location now"
             style={{ padding: 6, borderRadius: 8, backgroundColor: C.surface3 }}
           >
-            <RefreshCw size={14} color={C.primaryLight} style={refreshing ? { opacity: 0.5 } : undefined} />
+            <RefreshCw size={14} color={C.primaryLight} />
           </Pressable>
         </View>
       </View>
@@ -110,9 +169,24 @@ export default function MapScreen() {
             </Text>
           </View>
         ) : (
-          <FamilyMap locations={locations} members={members} fill focusMemberId={focusedId} />
+          <FamilyMap locations={locations} members={members} fill focusMemberId={focusedId} history={focusedId !== null ? history : undefined} />
         )}
       </View>
+
+      {focusedId !== null && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingBottom: 10 }}>
+          <Text style={{ color: C.muted, fontSize: 12 }}>History</Text>
+          {HISTORY_RANGES.map(r => (
+            <Pressable
+              key={r.days}
+              onPress={() => setHistoryDays(r.days)}
+              style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: historyDays === r.days ? C.primary : C.surface3 }}
+            >
+              <Text style={{ color: historyDays === r.days ? '#fff' : C.text, fontSize: 12 }}>{r.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
 
       {/* Member chip list */}
       <ScrollView
@@ -123,13 +197,16 @@ export default function MapScreen() {
       >
         {sharedMembers.map((m: Member) => {
           const loc = locations.find((l: MemberLocation) => l.member_id === m.id);
-          const isStale = loc ? Date.now() - new Date(loc.updated_at).getTime() > STALE_AFTER_MS : true;
+          const isStale = loc ? ageOf(loc) >= LIVE_MS : true;
           const isFocused = focusedId === m.id;
           return (
             <Pressable
               key={m.id}
-              onPress={() => setFocusedId(isFocused ? null : m.id)}
-              disabled={!loc}
+              onPress={() => {
+                if (isFocused) { setFocusedId(null); return; }
+                if (loc) setFocusedId(m.id);
+                resume(); // pings right away
+              }}
               style={{
                 flexDirection: 'row', alignItems: 'center', gap: 8,
                 paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999,
@@ -151,7 +228,7 @@ export default function MapScreen() {
               <View>
                 <Text style={{ color: isFocused ? '#fff' : C.text, fontSize: 13, fontWeight: '500' }}>{m.name}</Text>
                 <Text style={{ color: isFocused ? 'rgba(255,255,255,0.7)' : C.dim, fontSize: 10 }}>
-                  {loc ? relativeTime(loc.updated_at) : 'not sharing'}
+                  {loc ? statusOf(loc) : 'not sharing'}
                 </Text>
               </View>
             </Pressable>

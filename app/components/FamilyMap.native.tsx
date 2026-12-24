@@ -1,6 +1,6 @@
 import { View, Linking, Pressable, Text } from 'react-native';
-import { useMemo } from 'react';
-import { buildMapHTML, sizeStyle, type FamilyMapProps } from './FamilyMap.helpers';
+import { useEffect, useRef } from 'react';
+import { buildMapUpdate, MAP_HTML, sizeStyle, type FamilyMapProps } from './FamilyMap.helpers';
 
 // Defensive require: APKs built before react-native-webview was added (v1.0.0)
 // can still load this bundle without crashing — they'll just fall back to the
@@ -10,17 +10,23 @@ try {
   WebView = require('react-native-webview').WebView;
 } catch {}
 
-export function FamilyMap({ locations, members, height = 300, fill = false, focusMemberId = null }: FamilyMapProps) {
-  const html = useMemo(() => buildMapHTML(locations, members, focusMemberId), [locations, members, focusMemberId]);
+const MAP_SOURCE = { html: MAP_HTML };
 
-  if (locations.length === 0 || !html) return null;
+export function FamilyMap({ locations, members, height = 300, fill = false, focusMemberId = null, history }: FamilyMapProps) {
+  const webRef = useRef<any>(null);
+  const update = buildMapUpdate({ locations, members, focusMemberId, history });
+  useEffect(() => { webRef.current?.injectJavaScript(update); }, [update]);
+
+  if (locations.length === 0) return null;
 
   if (WebView) {
     return (
       <View style={{ ...sizeStyle(fill, height), overflow: 'hidden', borderWidth: 1, borderColor: '#312e5a' }}>
         <WebView
+          ref={webRef}
           originWhitelist={['*']}
-          source={{ html }}
+          source={MAP_SOURCE}
+          onLoadEnd={() => webRef.current?.injectJavaScript(update)}
           style={{ flex: 1, backgroundColor: '#0f0e1a' }}
           javaScriptEnabled
           domStorageEnabled

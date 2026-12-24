@@ -39,3 +39,6 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Firebase client config (needed to build; uploaded via .easignore)
+google-services.json
