@@ -8,6 +8,15 @@ export interface FamilyMapProps {
   focusMemberId?: number | null;
 }
 
+// Names end up as HTML inside a JS string inside a <script>, so encode for HTML first and
+// then for JS (with "<" escaped so a value can never close the script tag).
+function escapeHtml(v: string): string {
+  return v.replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+}
+function jsString(v: string): string {
+  return JSON.stringify(v).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+
 export function buildMapHTML(
   locations: MemberLocation[],
   members: Member[],
@@ -24,20 +33,20 @@ export function buildMapHTML(
 
   const markers = locations.map(l => {
     const m = members.find(mb => mb.id === l.member_id);
-    const color = m?.avatar_color || '#6366f1';
-    const name = l.member_name.replace(/'/g, "\\'");
-    const initial = l.member_name.charAt(0).toUpperCase();
+    const color = /^#[0-9a-f]{3,8}$/i.test(m?.avatar_color ?? '') ? m!.avatar_color : '#6366f1';
+    const name = escapeHtml(l.member_name);
+    const initial = escapeHtml(l.member_name.charAt(0).toUpperCase());
     const time = new Date(l.updated_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     const accuracy = l.accuracy ? ` (±${Math.round(l.accuracy)}m)` : '';
 
     return `
-      L.marker([${l.latitude}, ${l.longitude}], {
+      L.marker([${Number(l.latitude)}, ${Number(l.longitude)}], {
         icon: L.divIcon({
           className: '',
-          html: '<div style="background:${color};width:32px;height:32px;border-radius:50%;border:3px solid white;display:flex;align-items:center;justify-content:center;color:white;font-weight:700;font-size:14px;box-shadow:0 2px 6px rgba(0,0,0,0.4);transform:translate(-16px,-16px);">${initial}</div>',
+          html: ${jsString(`<div style="background:${color};width:32px;height:32px;border-radius:50%;border:3px solid white;display:flex;align-items:center;justify-content:center;color:white;font-weight:700;font-size:14px;box-shadow:0 2px 6px rgba(0,0,0,0.4);transform:translate(-16px,-16px);">${initial}</div>`)},
           iconSize: [0, 0],
         })
-      }).addTo(map).bindPopup('<b>${name}</b><br>Last seen: ${time}${accuracy}');
+      }).addTo(map).bindPopup(${jsString(`<b>${name}</b><br>Last seen: ${time}${accuracy}`)});
     `;
   }).join('\n');
 

@@ -28,6 +28,39 @@ export function getAccessToken() {
   return accessToken;
 }
 
+// ── Token refresh ────────────────────────────────────────────────
+// Shared by every caller (screens, sockets, the background location task) so that
+// a burst of 401s makes ONE refresh call. Parallel refreshes used to burn through
+// the auth rate limit, which then looked like an expired session.
+let refreshInFlight: Promise<string | null> | null = null;
+
+/** New access token, or null if the server says the session is over. Throws if the
+ *  server couldn't be reached or is rate limiting: the session may still be good. */
+export function refreshAccessToken(): Promise<string | null> {
+  if (!refreshInFlight) {
+    refreshInFlight = doRefresh().finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
+
+async function doRefresh(): Promise<string | null> {
+  const used = refreshTokenValue ?? (await getItem('refreshToken'));
+  if (!used) return null;
+  const res = await fetch(`${API_BASE}/auth/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refreshToken: used }),
+  });
+  if (res.status === 400 || res.status === 401) return null;
+  if (!res.ok) throw new Error('Could not reach the server, please try again');
+  const { accessToken: fresh } = await res.json();
+  // Signed out (or switched user) while this was in flight: don't revive the session.
+  if (((await getItem('refreshToken')) ?? null) !== used) return null;
+  accessToken = fresh;
+  await setItem('accessToken', fresh);
+  return fresh;
+}
+
 // ── Core request function ────────────────────────────────────────
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
@@ -43,20 +76,13 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
   // If 401 and we have a refresh token, try to refresh
   if (res.status === 401 && refreshTokenValue) {
-    const refreshRes = await fetch(`${API_BASE}/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: refreshTokenValue }),
-    });
+    const newToken = await refreshAccessToken();
 
-    if (refreshRes.ok) {
-      const { accessToken: newToken } = await refreshRes.json();
-      accessToken = newToken;
-      await setItem('accessToken', newToken);
+    if (newToken) {
       headers['Authorization'] = `Bearer ${newToken}`;
       res = await fetch(`${API_BASE}${path}`, { ...options, headers });
     } else {
-      // Refresh failed — force logout
+      // The server rejected the session itself — force logout
       await clearTokens();
       throw new Error('Session expired');
     }

@@ -15,7 +15,7 @@ const C = {
   success: '#22c55e', danger: '#ef4444', warning: '#f59e0b',
 };
 
-const STALE_AFTER_MS = 10 * 60 * 1000;
+const STALE_AFTER_MS = 25 * 60 * 1000; // parked phones report every 20 min
 
 function relativeTime(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime();

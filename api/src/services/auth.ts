@@ -16,7 +16,7 @@ function getJwtSecret(): string {
 
 const JWT_SECRET = getJwtSecret();
 const ACCESS_TOKEN_EXPIRY = '15m';
-const REFRESH_TOKEN_DAYS = 7;
+const REFRESH_TOKEN_DAYS = 30; // rolling: each use of the session extends it
 
 // ── Types ────────────────────────────────────────────────────────
 export interface JwtPayload {
@@ -258,6 +258,12 @@ export async function refreshAccessToken(refreshToken: string): Promise<{ access
     role: member.role,
     mid: member.id,
   };
+
+  // Keep active devices signed in. Without this every phone was logged out a fixed
+  // number of days after login, which silently stopped location sharing.
+  await db('refresh_tokens').where('id', stored.id).update({
+    expires_at: new Date(Date.now() + REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000),
+  });
 
   return { accessToken: generateAccessToken(payload) };
 }

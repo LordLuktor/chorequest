@@ -9,6 +9,8 @@
 // there, and iOS/web should never touch it.
 import 'expo-router/entry';
 import { Platform } from 'react-native';
+// Defines the background location task; must load even when no screen is mounted.
+import './lib/location-task';
 
 if (Platform.OS === 'android') {
   const { registerWidgetTaskHandler } = require('react-native-android-widget');

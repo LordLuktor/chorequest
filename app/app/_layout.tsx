@@ -16,12 +16,17 @@ function useOTAUpdates() {
   useEffect(() => {
     if (Platform.OS === 'web' || __DEV__) return;
 
+    let lastCheck = 0;
     async function checkForUpdate() {
+      if (Date.now() - lastCheck < 15 * 60 * 1000) return;
+      const startedAt = lastCheck = Date.now();
       try {
         const update = await Updates.checkForUpdateAsync();
         if (update.isAvailable) {
           await Updates.fetchUpdateAsync();
-          await Updates.reloadAsync();
+          // Restart only while the app is freshly opened; after that someone may be
+          // typing, and the downloaded update applies on the next launch anyway.
+          if (Date.now() - startedAt < 15_000) await Updates.reloadAsync();
         }
       } catch {
         // Silently fail
@@ -29,6 +34,9 @@ function useOTAUpdates() {
     }
 
     checkForUpdate();
+    // Background location keeps the app alive for days, so a launch-only check isn't enough.
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') checkForUpdate(); });
+    return () => sub.remove();
   }, []);
 }
 

@@ -46,7 +46,8 @@ export function useWebSocket() {
     if (!token) return;
 
     const socket = socketIO(getSocketUrl(), {
-      auth: { token },
+      // Read at connect time so reconnects don't reuse an expired token
+      auth: (cb) => cb({ token: getAccessToken() }),
       transports: ['websocket', 'polling'],
       reconnection: true,
       reconnectionAttempts: Infinity,

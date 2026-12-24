@@ -43,6 +43,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [household, setHousehold] = useState<AuthHousehold | null>(null);
   const [member, setMember] = useState<AuthMember | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [retryTick, setRetryTick] = useState(0);
 
   const handleAuthResult = useCallback(async (result: AuthResult) => {
     await saveTokens(result.accessToken, result.refreshToken);
@@ -60,24 +61,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Load tokens on mount and fetch user info
+  // Load tokens on mount and fetch user info. If the server can't be reached we keep
+  // the saved session and retry; request() already clears it when it's truly over.
   useEffect(() => {
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     (async () => {
       try {
         await loadTokens();
         if (getAccessToken()) {
           const me = await authMe();
+          if (cancelled) return;
           setUser(me.user);
           setHousehold(me.household);
           setMember(me.member);
         }
       } catch {
-        await clearTokens();
+        if (!cancelled && getAccessToken()) {
+          retry = setTimeout(() => setRetryTick(t => t + 1), 5000);
+        }
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     })();
-  }, []);
+    return () => { cancelled = true; if (retry) clearTimeout(retry); };
+  }, [retryTick]);
 
   const login = useCallback(async (identifier: string, password: string) => {
     const result = await authLogin({ identifier, password });
@@ -118,7 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setHousehold(me.household);
       setMember(me.member);
     } catch {
-      await logout();
+      if (!getAccessToken()) await logout(); // session over, not just a bad connection
     }
   }, [logout]);
 

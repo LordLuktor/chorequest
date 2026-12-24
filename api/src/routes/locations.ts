@@ -23,6 +23,12 @@ locationsRouter.post('/', async (req, res) => {
       return;
     }
 
+    // Read before overwriting: arrival/departure alerts compare old vs new position
+    const previous = await db('member_locations')
+      .where({ member_id: memberId })
+      .select('latitude', 'longitude')
+      .first();
+
     // Upsert — only keep latest location per member
     await db('member_locations')
       .insert({
@@ -41,7 +47,7 @@ locationsRouter.post('/', async (req, res) => {
 
     // Check geofences after location update
     try {
-      await checkGeofences(householdId, memberId, latitude, longitude);
+      await checkGeofences(householdId, memberId, latitude, longitude, previous ?? null);
     } catch (geoErr) {
       console.error('Geofence check error (non-fatal):', geoErr);
     }

@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import {
@@ -18,6 +18,10 @@ import db from '../db';
 
 export const authRouter = Router();
 
+function isSessionCheck(req: Request): boolean {
+  return (req.method === 'GET' && req.path === '/me') || (req.method === 'POST' && req.path === '/refresh');
+}
+
 // Stricter rate limit on auth endpoints
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
@@ -25,9 +29,23 @@ const authLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { message: 'Too many attempts, please try again later' },
+  // Routine session checks have their own limit below. Counted here, a few phones on
+  // one home connection used up the allowance and got signed out.
+  skip: isSessionCheck,
 });
 
-authRouter.use(authLimiter);
+// These carry a signed token or a 320-bit random one, so they aren't guessable the
+// way passwords are; the cap only bounds load.
+const sessionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many requests, please try again later' },
+  skip: (req) => !isSessionCheck(req),
+});
+
+authRouter.use(authLimiter, sessionLimiter);
 
 // ── Signup (creates user + household) ────────────────────────────
 authRouter.post('/signup', async (req, res) => {

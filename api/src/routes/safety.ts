@@ -25,6 +25,7 @@ export async function checkGeofences(
   memberId: number,
   lat: number,
   lng: number,
+  previous?: { latitude: number; longitude: number } | null,
 ): Promise<void> {
   // Get all active geofences where this member is monitored
   const geofences = await db('geofences as g')
@@ -44,7 +45,8 @@ export async function checkGeofences(
   const memberName = member?.name || 'Unknown';
 
   // Get previous location to determine enter/exit
-  const prevLocation = await db('member_locations')
+  // (callers that already saved the new location must pass the old one in)
+  const prevLocation = previous !== undefined ? previous : await db('member_locations')
     .where({ member_id: memberId })
     .select('latitude', 'longitude')
     .first();
