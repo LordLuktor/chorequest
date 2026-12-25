@@ -168,6 +168,7 @@ safetyRouter.post('/sos', async (req, res) => {
 
     // Answer now: the phone starts live tracking when it hears back, and must not wait for email
     res.status(201).json(alert);
+    getIO()?.to(`household:${householdId}`).emit('shares:updated'); // open maps: who can be seen changed
     await announceSOS(alert);
   } catch (err) {
     console.error('POST /sos error:', err);
@@ -230,6 +231,7 @@ safetyRouter.put('/sos/:id/resolve', requireParent, async (req, res) => {
       return;
     }
 
+    getIO()?.to(`household:${householdId}`).emit('shares:updated');
     const alert = await db('sos_alerts').where({ id: alertId }).first();
     res.json(alert);
   } catch (err) {

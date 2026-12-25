@@ -99,7 +99,11 @@ async function visibleMemberIds(user: { mid: number; hid: string }): Promise<num
       .where({ household_id: user.hid, viewer_id: user.mid, status: 'approved' })
       .where('expires_at', '>', new Date())
       .select('owner_id');
-    return [user.mid, ...shares.map((s: any) => s.owner_id)];
+    // An SOS is a call for help: no permission needed until a parent marks it resolved
+    const inTrouble = await db('sos_alerts')
+      .where({ household_id: user.hid, is_resolved: false })
+      .distinct('member_id');
+    return [...new Set<number>([user.mid, ...shares.map((s: any) => s.owner_id), ...inTrouble.map((s: any) => s.member_id)])];
   }
   return [];
 }
