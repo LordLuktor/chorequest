@@ -3,6 +3,8 @@ import db from '../db';
 import { requireAuth, requireParent } from '../middleware/auth';
 import { getIO } from '../websocket';
 import { sendSOSNotification } from '../services/email';
+import { alertSOS } from '../services/wake';
+import { isSosTest } from '../redis';
 
 export const safetyRouter = Router();
 safetyRouter.use(requireAuth);
@@ -103,6 +105,36 @@ export async function checkGeofences(
 //  SOS ALERTS
 // ═══════════════════════════════════════════════════════════════
 
+/** Tells the rest of the family. Each way is independent, so one failing never stops the others. */
+async function announceSOS(alert: any): Promise<void> {
+  const { household_id: householdId, member_id: memberId } = alert;
+  const members = await db('household_members as m')
+    .leftJoin('users as u', 'u.id', 'm.user_id')
+    .where('m.household_id', householdId)
+    .select('m.id', 'm.name', 'm.role', 'u.email');
+  const name = members.find((m: any) => m.id === memberId)?.name || 'Someone';
+
+  if (await isSosTest(memberId)) {
+    const sent = await alertSOS(householdId, [memberId], name, alert.id, true);
+    console.log(`SOS ${alert.id} is a test: only member ${memberId} alerted (${sent.length ? 'sent' : 'not sent'}).`);
+    return;
+  }
+
+  getIO()?.to(`household:${householdId}`).emit('sos:alert', {
+    memberId, memberName: name, latitude: alert.latitude, longitude: alert.longitude, message: alert.message,
+  });
+  const others = members.filter((m: any) => m.id !== memberId).map((m: any) => m.id as number);
+  const household = await db('households').where('id', householdId).select('name').first();
+  const parents = members.filter((m: any) => m.role === 'parent' && m.email);
+  const [push, ...emails] = await Promise.allSettled([
+    alertSOS(householdId, others, name, alert.id),
+    ...parents.map((p: any) => sendSOSNotification(p.email, name, household?.name || 'Your household')),
+  ]);
+  if (push.status === 'rejected') console.error('SOS push failed:', (push.reason as Error)?.message);
+  const reached = push.status === 'fulfilled' ? (push.value as number[]) : [];
+  console.log(`SOS ${alert.id}: pushed to member(s) ${reached.join(', ') || 'none'}; emails ${emails.filter(e => e.status === 'fulfilled').length}/${emails.length}.`);
+}
+
 // POST /sos — trigger SOS alert (any member)
 safetyRouter.post('/sos', async (req, res) => {
   try {
@@ -134,54 +166,12 @@ safetyRouter.post('/sos', async (req, res) => {
       })
       .returning('*');
 
-    // Get member name for the WebSocket event
-    const member = await db('household_members')
-      .where({ id: memberId, household_id: householdId })
-      .select('name')
-      .first();
-
-    const io = getIO();
-    if (io) {
-      io.to(`household:${householdId}`).emit('sos:alert', {
-        memberId,
-        memberName: member?.name || 'Unknown',
-        latitude: alert.latitude,
-        longitude: alert.longitude,
-        message: alert.message,
-      });
-    }
-
-    // Send SOS email notifications to all parents in the household
-    try {
-      const household = await db('households').where('id', householdId).select('name').first();
-      const parentMembers = await db('household_members')
-        .where({ household_id: householdId, role: 'parent' })
-        .select('user_id');
-      const parentUserIds = parentMembers.map((m: any) => m.user_id);
-
-      if (parentUserIds.length > 0) {
-        const parentUsers = await db('users')
-          .whereIn('id', parentUserIds)
-          .whereNotNull('email')
-          .select('email');
-
-        const memberName = member?.name || 'Unknown';
-        const householdName = household?.name || 'Your household';
-
-        await Promise.allSettled(
-          parentUsers.map((u: any) =>
-            sendSOSNotification(u.email, memberName, householdName),
-          ),
-        );
-      }
-    } catch (emailErr) {
-      console.error('Failed to send SOS email notifications:', emailErr);
-    }
-
+    // Answer now: the phone starts live tracking when it hears back, and must not wait for email
     res.status(201).json(alert);
+    await announceSOS(alert);
   } catch (err) {
     console.error('POST /sos error:', err);
-    res.status(500).json({ message: 'Failed to create SOS alert' });
+    if (!res.headersSent) res.status(500).json({ message: 'Failed to create SOS alert' });
   }
 });
 

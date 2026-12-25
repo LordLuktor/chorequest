@@ -183,6 +183,19 @@ if (Platform.OS === 'android') {
       vibrationPattern: [0, 400, 200, 400, 200, 400],
       lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
     });
+    // Plays as an alarm, so a phone with its ringer off can still be heard
+    await Notifications.setNotificationChannelAsync('sos-alerts', {
+      name: 'SOS alerts',
+      importance: Notifications.AndroidImportance.MAX,
+      sound: 'default',
+      audioAttributes: {
+        usage: Notifications.AndroidAudioUsage.ALARM,
+        contentType: Notifications.AndroidAudioContentType.SONIFICATION,
+      },
+      enableVibrate: true,
+      vibrationPattern: [0, 800, 300, 800, 300, 800, 300, 800, 300, 800],
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    });
     await Notifications.setNotificationCategoryAsync('location-request', [
       { identifier: ALLOW, buttonTitle: 'Yes', options: { opensAppToForeground: false } },
       { identifier: DENY, buttonTitle: 'No', options: { opensAppToForeground: false } },

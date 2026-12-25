@@ -71,3 +71,18 @@ export async function releaseLock(key: string): Promise<void> {
 
 export { redisAvailable };
 export default redis;
+
+/**
+ * Whether this member is running an SOS drill that nobody else should hear about. Set by
+ * hand on the server for one member, and expires by itself:
+ *   SET sos:test:<member id> 1 EX 600
+ * Any doubt means it is real.
+ */
+export async function isSosTest(memberId: number): Promise<boolean> {
+  if (!redisAvailable) return false;
+  try {
+    return (await redis.exists(`sos:test:${memberId}`)) === 1;
+  } catch {
+    return false;
+  }
+}

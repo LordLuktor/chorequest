@@ -143,6 +143,25 @@ export async function alertMember(
   return (await wakeRows(rows, { data, android: { ttl: '900s' } })).length > 0;
 }
 
+/** "Lexi needs help!" on every phone of these members, on the app's loudest channel. */
+export async function alertSOS(householdId: string, memberIds: number[], name: string, alertId: number, isTest = false): Promise<number[]> {
+  if (!enabled || memberIds.length === 0) return [];
+  const rows = await db('device_push_tokens')
+    .where({ household_id: householdId })
+    .whereIn('member_id', memberIds)
+    .select('id', 'member_id', 'token');
+  return wakeRows(rows, {
+    data: {
+      title: isTest ? 'TEST: SOS alert' : `SOS: ${name} needs help!`,
+      message: isTest ? 'Only you were sent this.' : 'Tap to open the map.',
+      tag: `sos-${alertId}`,
+      channelId: 'sos-alerts',
+      body: JSON.stringify({ sos: alertId }),
+    },
+    android: { ttl: '3600s' },
+  });
+}
+
 export async function deleteOldLocationHistory(): Promise<void> {
   const removed = await db('location_history').where('recorded_at', '<', db.raw("now() - interval '30 days'")).delete();
   if (removed) console.log(`Deleted ${removed} location history rows older than 30 days.`);

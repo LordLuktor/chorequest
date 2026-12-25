@@ -10,6 +10,7 @@ import { useWebSocket } from '../hooks/useWebSocket';
 import { useLocationTracking } from '../hooks/useLocationTracking';
 import { UpdateBanner } from '../components/UpdateBanner';
 import { LocationRequestPrompt } from '../components/LocationRequestPrompt';
+import { SosTap } from '../components/SosTap';
 import { syncWidgetIdentity, clearWidgetIdentity, refreshChoreWidget } from '../lib/widget-bridge';
 import * as Updates from 'expo-updates';
 
@@ -105,6 +106,7 @@ function AuthGate() {
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <UpdateBanner />
       {isAuthenticated && member?.role !== 'display' && <LocationRequestPrompt />}
+      {isAuthenticated && Platform.OS === 'android' && <SosTap />}
       <Slot />
     </View>
   );
