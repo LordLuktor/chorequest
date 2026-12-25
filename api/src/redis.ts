@@ -79,9 +79,22 @@ export default redis;
  * Any doubt means it is real.
  */
 export async function isSosTest(memberId: number): Promise<boolean> {
+  return exists(`sos:test:${memberId}`);
+}
+
+/** Remembers that this SOS was a drill, so the family isn't told that it ended either. */
+export async function markSosDrill(alertId: number): Promise<void> {
+  await redis.set(`sos:drill:${alertId}`, '1', 'EX', 7 * 24 * 3600).catch(() => {});
+}
+
+export async function wasSosDrill(alertId: number): Promise<boolean> {
+  return exists(`sos:drill:${alertId}`);
+}
+
+async function exists(key: string): Promise<boolean> {
   if (!redisAvailable) return false;
   try {
-    return (await redis.exists(`sos:test:${memberId}`)) === 1;
+    return (await redis.exists(key)) === 1;
   } catch {
     return false;
   }

@@ -80,6 +80,7 @@ export function useWebSocket() {
 
     socket.on('shares:updated', () => {
       queryClient.invalidateQueries({ queryKey: ['locationShares'] });
+      queryClient.invalidateQueries({ queryKey: ['sosAlerts'] });
       queryClient.invalidateQueries({ queryKey: ['locations'] });
     });
 

@@ -1,13 +1,13 @@
-import { View, Text, Pressable, ScrollView, RefreshControl, Alert, Platform, Linking, Modal, DeviceEventEmitter } from 'react-native';
+import { View, Text, Pressable, ScrollView, RefreshControl, Platform, Linking, Modal } from 'react-native';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { getTasks, getMembers, completeTask, skipTask, undoTask, triggerSOS, requestCheckin, getLocations, getEvents, getMenuSelections, getMenuItems, setMenuSelection, clearMenuSelection, getMenuItemRequests, resolveMenuItemRequest, type TaskInstance, type Member, type MemberLocation, type CalendarEventOccurrence, type MenuItem } from '../../lib/api';
-import { SOS_RAISED_EVENT } from '../../hooks/useLocationTracking';
+import { getTasks, getMembers, completeTask, skipTask, undoTask, requestCheckin, getLocations, getEvents, getMenuSelections, getMenuItems, setMenuSelection, clearMenuSelection, getMenuItemRequests, resolveMenuItemRequest, type TaskInstance, type Member, type MemberLocation, type CalendarEventOccurrence, type MenuItem } from '../../lib/api';
 import { useAuth } from '../../providers/AuthProvider';
 import { format, addDays, isWeekend } from 'date-fns';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useState, useCallback } from 'react';
-import { Check, X, SkipForward, Flame, Star, CheckCircle, RefreshCw, ShieldAlert, MapPin, Send, CalendarDays, Coffee, Sandwich, LogOut, Lightbulb } from 'lucide-react-native';
+import { Check, X, SkipForward, Flame, Star, CheckCircle, RefreshCw, MapPin, Send, CalendarDays, Coffee, Sandwich, LogOut, Lightbulb } from 'lucide-react-native';
 import { format as formatDate } from 'date-fns';
+import { SosButton } from '../../components/SosButton';
 import { EasyModeView } from '../../components/EasyModeView';
 import { useTabBarPadding } from '../../hooks/useTabBarPadding';
 
@@ -90,50 +90,6 @@ export default function DashboardScreen() {
     mutationFn: (id: number) => undoTask(id, member?.id),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['tasks'] }); queryClient.invalidateQueries({ queryKey: ['members'] }); },
   });
-
-  const [sosSent, setSosSent] = useState(false);
-  const [sosSending, setSosSending] = useState(false);
-
-  const handleSOS = useCallback(() => {
-    Alert.alert(
-      'Send SOS Alert',
-      'This will alert all household members. Are you sure?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Send SOS',
-          style: 'destructive',
-          onPress: async () => {
-            setSosSending(true);
-            try {
-              let latitude: number | undefined;
-              let longitude: number | undefined;
-              // Try to get location on web
-              if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.geolocation) {
-                try {
-                  const pos = await new Promise<GeolocationPosition>((resolve, reject) =>
-                    navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 5000 }),
-                  );
-                  latitude = pos.coords.latitude;
-                  longitude = pos.coords.longitude;
-                } catch {
-                  // Location unavailable — send without it
-                }
-              }
-              await triggerSOS({ latitude, longitude });
-              DeviceEventEmitter.emit(SOS_RAISED_EVENT); // start live tracking on this phone
-              setSosSent(true);
-              setTimeout(() => setSosSent(false), 3000);
-            } catch (err: any) {
-              Alert.alert('Error', err.message || 'Failed to send SOS');
-            } finally {
-              setSosSending(false);
-            }
-          },
-        },
-      ],
-    );
-  }, []);
 
   const myTasks = tasks.filter(t => t.assigned_to === member?.id);
   const otherTasks = tasks.filter(t => t.assigned_to !== member?.id);
@@ -223,6 +179,7 @@ export default function DashboardScreen() {
     const myTasksEasy = tasks.filter(t => t.assigned_to === member?.id);
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }} edges={['top']}>
+        <View style={{ paddingHorizontal: 20, paddingTop: 12 }}><SosButton /></View>
         <EasyModeView
           memberName={member?.name || 'You'}
           memberColor={me?.avatar_color || C.primary}
@@ -423,27 +380,7 @@ export default function DashboardScreen() {
           <>
             {/* ── Normal View (non-display) ──────────────────────── */}
 
-            {/* SOS Button */}
-            <Pressable
-              onPress={handleSOS}
-              disabled={sosSending || sosSent}
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 10,
-                backgroundColor: sosSent ? '#16a34a' : '#dc2626',
-                borderRadius: 12,
-                paddingVertical: 14,
-                marginBottom: 16,
-                opacity: sosSending ? 0.6 : 1,
-              }}
-            >
-              <ShieldAlert size={22} color="#ffffff" />
-              <Text style={{ color: '#ffffff', fontSize: 16, fontWeight: '700', letterSpacing: 1 }}>
-                {sosSent ? 'Alert Sent!' : sosSending ? 'Sending...' : 'SOS'}
-              </Text>
-            </Pressable>
+            <SosButton />
 
             {/* Stats */}
             <View style={{ flexDirection: 'row', gap: 12, marginBottom: 24 }}>

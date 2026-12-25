@@ -3,8 +3,8 @@ import db from '../db';
 import { requireAuth, requireParent } from '../middleware/auth';
 import { getIO } from '../websocket';
 import { sendSOSNotification } from '../services/email';
-import { alertSOS } from '../services/wake';
-import { isSosTest } from '../redis';
+import { alertMember, alertSOS } from '../services/wake';
+import { isSosTest, markSosDrill, wasSosDrill } from '../redis';
 
 export const safetyRouter = Router();
 safetyRouter.use(requireAuth);
@@ -115,6 +115,7 @@ async function announceSOS(alert: any): Promise<void> {
   const name = members.find((m: any) => m.id === memberId)?.name || 'Someone';
 
   if (await isSosTest(memberId)) {
+    await markSosDrill(alert.id);
     const sent = await alertSOS(householdId, [memberId], name, alert.id, true);
     console.log(`SOS ${alert.id} is a test: only member ${memberId} alerted (${sent.length ? 'sent' : 'not sent'}).`);
     return;
@@ -208,35 +209,52 @@ safetyRouter.get('/sos', async (req, res) => {
   }
 });
 
-// PUT /sos/:id/resolve — mark as resolved (parent only)
-safetyRouter.put('/sos/:id/resolve', requireParent, async (req, res) => {
+/** Everyone was alerted, so everyone hears that it's over and who said so. */
+async function announceResolved(alert: any, resolverId: number): Promise<void> {
+  if (await wasSosDrill(alert.id)) return;
+  const members = await db('household_members').where({ household_id: alert.household_id }).select('id', 'name');
+  const nameOf = (id: number) => members.find((m: any) => m.id === id)?.name || 'Someone';
+  const own = alert.member_id === resolverId;
+  await Promise.allSettled(members.filter((m: any) => m.id !== resolverId).map((m: any) => alertMember(alert.household_id, m.id, {
+    title: own ? `${nameOf(resolverId)} ended their SOS`
+      : m.id === alert.member_id ? `${nameOf(resolverId)} ended your SOS`
+      : `${nameOf(resolverId)} ended ${nameOf(alert.member_id)}'s SOS`,
+    message: own ? 'They marked it as resolved. Check in with them if you are unsure.' : 'It was marked as resolved.',
+    tag: `sos-${alert.id}`, // replaces the SOS alert
+  })));
+}
+
+// PUT /sos/:id/resolve — mark as resolved (parents, or whoever raised it)
+safetyRouter.put('/sos/:id/resolve', async (req, res) => {
   try {
-    const householdId = req.user!.hid;
-    const alertId = parseInt(req.params.id, 10);
-    if (isNaN(alertId)) {
+    const { hid: householdId, mid: memberId } = req.user!;
+    const alertId = Number(req.params.id);
+    if (!Number.isInteger(alertId) || alertId < 1 || alertId > 2147483647) {
       res.status(400).json({ message: 'Invalid alert ID' });
       return;
     }
-
-    const updated = await db('sos_alerts')
-      .where({ id: alertId, household_id: householdId })
-      .update({
-        is_resolved: true,
-        resolved_by: req.user!.mid,
-        resolved_at: new Date(),
-      });
-
-    if (!updated) {
+    const alert = await db('sos_alerts').where({ id: alertId, household_id: householdId }).first();
+    if (!alert) {
       res.status(404).json({ message: 'SOS alert not found' });
       return;
     }
+    const me = await db('household_members').where({ id: memberId, household_id: householdId }).first('role');
+    if (me?.role !== 'parent' && alert.member_id !== memberId) {
+      res.status(403).json({ message: 'Only a parent or the person who sent it can end an SOS' });
+      return;
+    }
 
+    const [resolved] = await db('sos_alerts')
+      .where({ id: alertId, is_resolved: false })
+      .update({ is_resolved: true, resolved_by: memberId, resolved_at: new Date() })
+      .returning('*');
+    res.json(resolved ?? alert); // already resolved: nothing to announce
+    if (!resolved) return;
     getIO()?.to(`household:${householdId}`).emit('shares:updated');
-    const alert = await db('sos_alerts').where({ id: alertId }).first();
-    res.json(alert);
+    await announceResolved(resolved, memberId);
   } catch (err) {
     console.error('PUT /sos/:id/resolve error:', err);
-    res.status(500).json({ message: 'Failed to resolve SOS alert' });
+    if (!res.headersSent) res.status(500).json({ message: 'Failed to resolve SOS alert' });
   }
 });
 
